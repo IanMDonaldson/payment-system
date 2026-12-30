@@ -1,0 +1,137 @@
+# Deploys the Payment System to Kubernetes (Rancher Desktop's built-in cluster).
+#   kubectl apply -k k8s/        # create / update everything
+#   kubectl delete -k k8s/       # remove it (the database volume goes too)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: payment-system
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: payment-system
+
+resources:
+  - namespace.yaml
+  - db.yaml
+  - broker.yaml
+  - instruction-app.yaml
+  - external-account-app.yaml
+  - account-app.yaml
+  - money-app.yaml
+  - settlement-app.yaml
+  - correspondent-mock.yaml
+  - identity.yaml
+  - bank.yaml
+  - frontend.yaml
+  - ingress.yaml
+  - https-redirect.yaml
+  - traefik-backend-tls.yaml
+  - traefik-tls.yaml
+  - traefik-headers.yaml
+  - network-policy.yaml
+
+# Secrets come from git-ignored files next to this one (copy each *.example):
+# - secrets.env: database credentials
+# - broker-keys.env / web-keys.env / settlement-keys.env / correspondent-keys.env: from
+#   `settlement-app keygen`.
+# - identity-keys.env: from `identity keygen`.
+#   They're separate Secrets so the Broker never gets the private key and the web apps
+#   never get the settlement token.
+secretGenerator:
+  - name: db-credentials
+    envs:
+      - secrets.env
+  - name: broker-keys
+    envs:
+      - broker-keys.env
+  - name: settlement-keys
+    envs:
+      - settlement-keys.env
+  - name: web-keys
+    envs:
+      - web-keys.env
+  # The correspondent bank's token: the Broker, the Settlement app and the mock.
+  - name: correspondent-keys
+    envs:
+      - correspondent-keys.env
+  # From `identity keygen` (identity-keys.env.example).
+  - name: identity-keys
+    envs:
+      - identity-keys.env
+  # TLS certificates (certs/, git-ignored): `settlement-app certgen k8s/certs`.
+  - name: broker-tls
+    files:
+      - certs/broker.crt
+      - certs/broker.key
+  - name: db-tls
+    files:
+      - certs/db.crt
+      - certs/db.key
+  - name: web-tls
+    type: kubernetes.io/tls
+    files:
+      - tls.crt=certs/web.crt
+      - tls.key=certs/web.key
+  - name: instruction-app-tls
+    files:
+      - certs/instruction-app.crt
+      - certs/instruction-app.key
+  - name: external-account-app-tls
+    files:
+      - certs/external-account-app.crt
+      - certs/external-account-app.key
+  - name: account-app-tls
+    files:
+      - certs/account-app.crt
+      - certs/account-app.key
+  - name: money-app-tls
+    files:
+      - certs/money-app.crt
+      - certs/money-app.key
+  - name: settlement-app-tls
+    files:
+      - certs/settlement-app.crt
+      - certs/settlement-app.key
+  - name: correspondent-mock-tls
+    files:
+      - certs/correspondent-mock.crt
+      - certs/correspondent-mock.key
+  - name: identity-tls
+    files:
+      - certs/identity.crt
+      - certs/identity.key
+  - name: bank-tls
+    files:
+      - certs/bank.crt
+      - certs/bank.key
+  - name: frontend-tls
+    files:
+      - certs/frontend.crt
+      - certs/frontend.key
+
+configMapGenerator:
+  # The Bank's function list: which component owns which path.
+  - name: bank-functions
+    files:
+      - bank/functions.toml
+  # The frontend's nginx server block: HTTPS with its own certificate.
+  - name: frontend-nginx
+    files:
+      - frontend/nginx-tls.conf
+  # The private CA's certificate (public): everyone that connects checks against it.
+  - name: internal-ca
+    files:
+      - certs/ca.crt
+  # The same CA for Traefik's checks of the apps (traefik-backend-tls.yaml). Traefik's own
+  # resources aren't rewritten by kustomize, so this one keeps a fixed name; Traefik
+  # notices when its contents change.
+  - name: traefik-internal-ca
+    files:
+      - certs/ca.crt
+    options:
+      disableNameSuffixHash: true
+  # How Postgres starts with TLS, and who may connect (shared with Compose).
+  - name: postgres-config
+    files:
+      - postgres/start-postgres.sh
+      - postgres/pg_hba.conf

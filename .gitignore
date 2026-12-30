@@ -1,0 +1,19 @@
+target/
+.env
+k8s/secrets.env
+k8s/broker-keys.env
+k8s/settlement-keys.env
+k8s/web-keys.env
+k8s/users-keys.env
+k8s/identity-keys.env
+k8s/correspondent-keys.env
+.idea/
+certs/
+k8s/certs/
+__pycache__/
+
+# Reports from scripts/scan-images.sh
+trivy-reports/
+
+# tsc output: the frontend is built by vite (tsc only typechecks)
+frontend/src/**/*.js

@@ -1,0 +1,339 @@
+# Who may talk to whom, inside the cluster. A default-deny (below) refuses anything not
+# listed; each pod then has its own allow-list.
+#
+# Only the Broker and Identity may connect to Postgres (each to its own database, with its
+# own role), and Postgres connects to nothing. (The Broker's settlement endpoints are
+# protected by SETTLEMENT_TOKEN rather than here: a NetworkPolicy works on ports, not
+# URL paths, and every app needs to reach the Broker.)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: db-only-from-broker
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: db
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [broker, identity]
+      ports:
+        - port: 5432
+---
+# The Broker holds the database and every token's other half, so limit both directions:
+# - in: only the five components may connect (each still needs its token; this stops any
+#   other pod in the cluster from even trying). The kubelet's health probes come from
+#   the node and are allowed by the cluster regardless.
+# - out: only Postgres, the correspondent bank (exchange rates), and DNS. The Broker
+#   never calls anything else, so it can't be used to reach the internet, other services
+#   or the Kubernetes API.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: broker-only-from-apps
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: broker
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [instruction-app, account-app, external-account-app, money-app, settlement-app]
+      ports:
+        - port: 8080
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: db
+      ports:
+        - port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: correspondent-mock
+      ports:
+        - port: 3000
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+---
+# Everything not allowed by a policy below is refused, both ways, for every pod here
+# (pods added later included). Kubernetes' health probes come from the node and are
+# allowed regardless.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+# Instructions, Disbursements, Bill payments, Accounts, External accounts and
+# Settlement: reached by the Bank (the browser's way in)
+# and by the Money hub's /health checks; they call only the Broker, and Identity to check
+# sessions. The Settlement app holds the private key, so it in particular can't send
+# anything elsewhere, except its files to the correspondent bank (settlement-to-correspondent
+# below).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: web-apps
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [instruction-app, account-app, external-account-app, settlement-app]
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: bank
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: money-app
+      ports:
+        - port: 3000
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: broker
+      ports:
+        - port: 8080
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: identity
+      ports:
+        - port: 3000
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+---
+# The Money hub: reached by the Bank; calls the Broker, Identity, and the four apps' /health.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: money-app
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: money-app
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: bank
+      ports:
+        - port: 3000
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: broker
+      ports:
+        - port: 8080
+    - to:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [instruction-app, account-app, external-account-app, settlement-app]
+      ports:
+        - port: 3000
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: identity
+      ports:
+        - port: 3000
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+---
+# Identity: its pages are reached through the Bank, and its session checks
+# (/internal/sessions/validate) by the Bank and the components; it calls only Postgres.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: identity
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: identity
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [bank, instruction-app, account-app, external-account-app, money-app, settlement-app]
+      ports:
+        - port: 3000
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: db
+      ports:
+        - port: 5432
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+---
+# The Bank: the only pod Traefik reaches. It calls Identity and the components, nothing
+# else (not the Broker, not the database).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bank
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: bank
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - port: 3000
+  egress:
+    - to:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [identity, instruction-app, account-app, external-account-app, money-app, settlement-app]
+      ports:
+        - port: 3000
+    # The frontend's page shell (and /assets/…, if Traefik ever doesn't take them first).
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: frontend
+      ports:
+        - port: 8443
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+---
+# The frontend's nginx: Traefik (/assets/…) and the Bank (the page shell) may connect,
+# and it connects to nothing at all, not even DNS: it only serves files.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: frontend
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: frontend
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: bank
+      ports:
+        - port: 8443
+  egress: []
+---
+# The Settlement app also sends Bacs, SEPA and wire files to the correspondent bank and
+# fetches their results (policies add up: this is on top of web-apps above).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: settlement-to-correspondent
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: settlement-app
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: correspondent-mock
+      ports:
+        - port: 3000
+---
+# The MOCK correspondent bank: only the Broker (rates) and the Settlement app (files and
+# results) may connect, and it connects to nothing at all (not even DNS: it never looks
+# anything up).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: correspondent-mock
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: correspondent-mock
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [broker, settlement-app]
+      ports:
+        - port: 3000
+  egress: []

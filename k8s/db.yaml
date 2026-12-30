@@ -1,0 +1,107 @@
+# Postgres. A StatefulSet (not a Deployment) so it keeps the same storage volume
+# across restarts. The volume comes from Rancher Desktop's "local-path" storage class.
+# Only the Broker connects to it, and only with TLS: start-postgres.sh (postgres/, shared
+# with Compose) installs the certificate from db-tls, and pg_hba.conf rejects anything
+# that arrives over the network unencrypted.
+apiVersion: v1
+kind: Service
+metadata:
+  name: db
+spec:
+  clusterIP: None # headless: "db" resolves straight to the Postgres pod
+  selector:
+    app.kubernetes.io/name: db
+  ports:
+    - name: postgres
+      port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: db
+spec:
+  serviceName: db
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: db
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: db
+    spec:
+      # Hardening (the namespace enforces the "restricted" Pod Security standard):
+      # no Kubernetes API token (nothing here calls the API), no service-link variables,
+      # never root, and the runtime's default seccomp filter.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: postgres
+          # The official Postgres plus Debian's fixes, built here (postgres/Dockerfile, where
+          # it's pinned by digest) and loaded into the cluster like the services' images;
+          # the regression builds and tests the same Dockerfile.
+          image: paysys-postgres:latest
+          imagePullPolicy: Never
+          command: ["sh", "/etc/postgresql-custom/start-postgres.sh"]
+          envFrom:
+            - secretRef:
+                name: db-credentials
+          env:
+            # Keep data in a subfolder so Postgres never trips over files in the volume root.
+            # One per major version: Postgres 17's data stays in `pgdata` beside it, as the
+            # fallback from the 17 -> 18 upgrade (README: "Upgrading Postgres").
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata18
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          ports:
+            - name: postgres
+              containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          volumeMounts:
+            - name: pgdata
+              mountPath: /var/lib/postgresql/data
+            - name: tls
+              mountPath: /certs
+              readOnly: true
+            - name: config
+              mountPath: /etc/postgresql-custom
+              readOnly: true
+            # The root filesystem is read-only: start-postgres.sh's copies go to /tmp, and
+            # the server's socket and lock file to /var/run/postgresql.
+            - name: tmp
+              mountPath: /tmp
+            - name: run
+              mountPath: /var/run/postgresql
+      volumes:
+        - name: tls
+          secret:
+            secretName: db-tls
+        - name: config
+          configMap:
+            name: postgres-config
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 16Mi }
+        - name: run
+          emptyDir: { medium: Memory, sizeLimit: 16Mi }
+  volumeClaimTemplates:
+    - metadata:
+        name: pgdata
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

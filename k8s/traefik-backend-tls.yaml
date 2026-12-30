@@ -1,0 +1,26 @@
+# How Traefik connects to its two backends, the Bank and the frontend's nginx (only for
+# /assets/…). Each: over TLS, trusting only the internal
+# CA, and checking the Bank's own name. Traefik connects to pod IPs, which no certificate
+# names, so serverName says which name to expect. The Bank's Service picks this transport
+# (traefik.ingress.kubernetes.io/service.serverstransport).
+apiVersion: traefik.io/v1alpha1
+kind: ServersTransport
+metadata:
+  name: bank
+spec:
+  serverName: bank.payment-system.svc
+  # HTTP/1.1, not 2. A URL with a raw < or " in it is refused by the Bank's HTTP library
+  # before any of our code runs: over HTTP/2 by resetting the stream, which Traefik turns
+  # into a 500, but over HTTP/1.1 with a 400, which Traefik passes on.
+  disableHTTP2: true
+  rootCAs:
+    - configMap: traefik-internal-ca
+---
+apiVersion: traefik.io/v1alpha1
+kind: ServersTransport
+metadata:
+  name: frontend
+spec:
+  serverName: frontend.payment-system.svc
+  rootCAs:
+    - configMap: traefik-internal-ca

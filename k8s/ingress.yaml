@@ -1,0 +1,81 @@
+# One public host, https://bank.localhost, served over HTTPS only (port 443) by the Bank,
+# which routes each path to its function (k8s/bank/functions.toml). Plain HTTP on port 80
+# is redirected here (https-redirect.yaml), so the sign-in never crosses unencrypted.
+# The old per-app hosts (money.localhost, payments.localhost, …) reach the Bank too, which
+# sends them to their function's path on bank.localhost.
+# The certificate (web-tls) is from `settlement-app certgen`; trust its ca.crt in your
+# browser, or accept the warning once.
+# *.localhost always points at your own machine, so no hosts-file edits are needed.
+# Traefik connects to the Bank over HTTPS too (its Service's annotations and
+# traefik-backend-tls.yaml). Nothing else is exposed, except the React frontend's built
+# files: /assets/… goes straight to its nginx (frontend.yaml), not through the Bank. The
+# longer path wins, so everything else still reaches the Bank.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: bank
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+    # <namespace>-<name>@kubernetescrd: the TLSOption in traefik-tls.yaml (AEAD ciphers only).
+    traefik.ingress.kubernetes.io/router.tls.options: payment-system-bank-tls@kubernetescrd
+    # The security headers on every answer, Traefik's own errors too (traefik-headers.yaml).
+    traefik.ingress.kubernetes.io/router.middlewares: payment-system-security-headers@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - secretName: web-tls
+      hosts:
+        - bank.localhost
+        - money.localhost
+        - payments.localhost
+        - transfers.localhost
+        - accounts.localhost
+        - settlement.localhost
+        - users.localhost
+  rules:
+    - host: bank.localhost
+      http:
+        paths:
+          - path: /assets/
+            pathType: Prefix
+            backend: { service: { name: frontend, port: { name: https } } }
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: bank, port: { name: http } } }
+    - host: money.localhost
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: bank, port: { name: http } } }
+    - host: payments.localhost
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: bank, port: { name: http } } }
+    - host: transfers.localhost
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: bank, port: { name: http } } }
+    - host: accounts.localhost
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: bank, port: { name: http } } }
+    - host: settlement.localhost
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: bank, port: { name: http } } }
+    - host: users.localhost
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: bank, port: { name: http } } }
